@@ -35,16 +35,38 @@ def read_key():
     return os.environ.get("DATA_GOV_API_KEY")
 
 
+def get_json(key, params, tries=3, timeout=(15, 180)):
+    """One API call with retries. data.gov.in is often slow, so we wait longer and retry."""
+    for i in range(1, tries + 1):
+        try:
+            r = requests.get(URL, params={"api-key": key, "format": "json", **params}, timeout=timeout)
+            if r.status_code == 200:
+                return r.json()
+            print(f"  HTTP {r.status_code}: {r.text[:150]}".replace(key, "***"))
+            if r.status_code in (401, 403):
+                raise SystemExit("API key rejected (401/403). Key dobara check karo.")
+        except requests.exceptions.RequestException as e:
+            print(f"  attempt {i}/{tries} failed: {type(e).__name__}")
+        time.sleep(5 * i)
+    return None
+
+
 def fetch_all(key):
-    for flt in FILTERS:
+    # Last variant has no filter (heavier), used only if filtered requests do not work
+    for flt in FILTERS + [{}]:
+        label = flt or "no filter (all states, filtered locally)"
+        print("Trying:", label)
+        probe = get_json(key, {"limit": 5, "offset": 0, **flt}, tries=2)
+        if not probe or not probe.get("records"):
+            continue
+        print(f"  probe OK, total records for this query: {probe.get('total')}")
+        limit = 200 if flt else 1000
         rows, offset = [], 0
-        while True:
-            params = {"api-key": key, "format": "json", "limit": 500, "offset": offset, **flt}
-            r = requests.get(URL, params=params, timeout=60)
-            if r.status_code != 200:
-                print("HTTP", r.status_code, r.text[:200].replace(key, "***"))
+        for _ in range(80):  # safety cap on pages
+            js = get_json(key, {"limit": limit, "offset": offset, **flt})
+            if js is None:
+                print("  A page failed after retries; keeping what we already have.")
                 break
-            js = r.json()
             recs = js.get("records", [])
             rows += recs
             offset += len(recs)
@@ -52,7 +74,6 @@ def fetch_all(key):
                 break
             time.sleep(1)
         if rows:
-            print("Filter that worked:", flt)
             return rows
     return []
 
